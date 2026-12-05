@@ -5,8 +5,9 @@
 #   from a file of its workload (valueFrom.workloadFile), as the release froze it.
 #   It is mounted at /var/run/openchoreo/prompt/system-prompt.md and named in
 #   AGENT_SYSTEM_PROMPT_FILE.
-# - Its workspace skills, each pinned as an image by the Agent controller and mounted
-#   at /skills/<name>. AGENT_SKILLS_DIR names the folder.
+# - Its skills: each workspace volume of the type skill, mounted at /skills/<name>
+#   from the image that its parameters.image names. The data plane pulls the image
+#   when the pod starts. AGENT_SKILLS_DIR names the folder.
 # - The addresses of its MCP tools and A2A agents, in the env vars that its tools'
 #   envBindings name.
 # - LISTEN_ADDR and PUBLIC_URL for its A2A endpoint, which must be named "a2a" and
@@ -85,8 +86,10 @@ spec:
       message: "Agents of this type serve A2A on an endpoint named a2a."
     - rule: ${workload.endpoints.?a2a.?protocol.orValue("") == "A2A"}
       message: "The a2a endpoint of an agent of this type needs the protocol A2A."
-    - rule: ${skills.items.all(s, !s.hasScripts)}
-      message: "Skills with a scripts/ directory need a sandboxed agent type."
+    # The type knows one type of workspace volume: a skill, which it mounts from
+    # the image that parameters.image names. It refuses any other volume.
+    - rule: ${workspace.volumes.all(v, v.type == "skill" && has(v.parameters.image))}
+      message: "This type mounts skill volumes only. Each one needs parameters.image."
 
   resources:
     - id: serviceaccount
@@ -140,7 +143,7 @@ spec:
                 ${dyn(configurations.toVolumes() + dependencies.toVolumes()) + [
                     {"name": "system-prompt", "configMap": {"name": metadata.name + "-prompt"}},
                     {"name": "tmp", "emptyDir": {}}]
-                  + skills.items.transformList(i, s, {"name": "skill-" + string(i), "image": {"reference": s.ref}})}
+                  + workspace.volumes.transformList(i, v, {"name": "skill-" + string(i), "image": {"reference": v.parameters.image}})}
               containers:
                 - name: main
                   image: ${workload.container.image}
@@ -160,7 +163,7 @@ spec:
                       {"name": "LISTEN_ADDR", "value": ":" + string(workload.endpoints.a2a.port)},
                       {"name": "PUBLIC_URL", "value": "http://" + metadata.agentName + "." + metadata.namespace
                           + ".svc.cluster.local:" + string(workload.endpoints.a2a.port)}]
-                      + (size(skills.items) > 0 ? [{"name": "AGENT_SKILLS_DIR", "value": "/skills"}] : [])}
+                      + (size(workspace.volumes) > 0 ? [{"name": "AGENT_SKILLS_DIR", "value": "/skills"}] : [])}
                   envFrom: ${configurations.toContainerEnvFrom()}
                   resources:
                     requests:
@@ -178,7 +181,7 @@ spec:
                     ${dyn(configurations.toContainerVolumeMounts() + dependencies.toContainerVolumeMounts()) + [
                       {"name": "system-prompt", "mountPath": "/var/run/openchoreo/prompt", "readOnly": true},
                       {"name": "tmp", "mountPath": "/tmp"}]
-                      + skills.items.transformList(i, s, {"name": "skill-" + string(i), "mountPath": "/skills/" + s.name, "readOnly": true})}
+                      + workspace.volumes.transformList(i, v, {"name": "skill-" + string(i), "mountPath": "/skills/" + v.name, "readOnly": true})}
 
     # Callers resolve the agent's A2A address from this Service, so it is named
     # after the agent and PUBLIC_URL above uses the same name. The agent's Endpoint
