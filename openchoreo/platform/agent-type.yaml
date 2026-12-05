@@ -5,6 +5,9 @@
 #   from a file of its workload (valueFrom.workloadFile), as the release froze it.
 #   It is mounted at /var/run/openchoreo/prompt/system-prompt.md and named in
 #   AGENT_SYSTEM_PROMPT_FILE.
+# - Its model: the outputs of the model Resources under Agent.spec.models.resources,
+#   in the env vars that their envBindings name. The type takes models of the
+#   ResourceType llm-model only, as the agent code calls the OpenAI API.
 # - Its skills: each workspace volume of the type skill, mounted at /skills/<name>
 #   from the image that its parameters.image names. The data plane pulls the image
 #   when the pod starts. AGENT_SKILLS_DIR names the folder.
@@ -86,6 +89,8 @@ spec:
       message: "Agents of this type serve A2A on an endpoint named a2a."
     - rule: ${workload.endpoints.?a2a.?protocol.orValue("") == "A2A"}
       message: "The a2a endpoint of an agent of this type needs the protocol A2A."
+    - rule: ${size(agent.models.resources) > 0 && agent.models.resources.all(r, r.resourceType == "llm-model")}
+      message: "Agents of this type need a model Resource of the ResourceType llm-model under spec.models.resources."
     # The type knows one type of workspace volume: a skill, which it mounts from
     # the image that parameters.image names. It refuses any other volume.
     - rule: ${workspace.volumes.all(v, v.type == "skill" && has(v.parameters.image))}

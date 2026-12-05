@@ -18,13 +18,8 @@ spec:
     projectName: support-desk
     agentName: billing-agent
   environment: development
-  workloadOverrides:
-    container:
-      env:
-        # The model is a choice of the environment, not of the build. Any
-        # OpenRouter model with tool calling works, for example a free one such
-        # as nvidia/nemotron-3-ultra-550b-a55b:free.
-        - {key: OPENROUTER_MODEL, value: nvidia/nemotron-3-ultra-550b-a55b:free}
+  # The model of this environment is on the binding of the openrouter Resource
+  # (openchoreo/app/openrouter.yaml), which both agents use.
 ---
 apiVersion: openchoreo.dev/v1alpha1
 kind: Agent
@@ -57,6 +52,17 @@ spec:
   systemPrompt:
     valueFrom:
       workloadFile: prompt.md
+
+  # The model: the openrouter Resource of the project (openchoreo/app/openrouter.yaml).
+  # Its outputs reach the agent under the env vars that the agent code reads.
+  models:
+    resources:
+      - ref: openrouter
+        envBindings:
+          baseUrl: OPENROUTER_BASE_URL
+          model: OPENROUTER_MODEL
+          maxTokens: MAX_OUTPUT_TOKENS
+          apiKey: OPENROUTER_API_KEY
 
   tools:
     mcp:

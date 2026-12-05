@@ -1,0 +1,38 @@
+# The model of the two agents: a model on OpenRouter, with the key that Step 1 of
+# openchoreo/README.md stores in OpenBao. Each Agent names this Resource under
+# spec.models.resources, and binds its outputs to the env vars that the agent
+# code reads.
+apiVersion: openchoreo.dev/v1alpha1
+kind: Resource
+metadata:
+  name: openrouter
+  namespace: default
+spec:
+  owner:
+    projectName: support-desk
+  type:
+    kind: ResourceType
+    name: llm-model
+  parameters:
+    baseUrl: https://openrouter.ai/api/v1
+    apiKey:
+      key: support-desk/openrouter
+      property: apiKey
+---
+apiVersion: openchoreo.dev/v1alpha1
+kind: ResourceReleaseBinding
+metadata:
+  name: openrouter-development
+  namespace: default
+spec:
+  owner:
+    projectName: support-desk
+    resourceName: openrouter
+  environment: development
+  retainPolicy: Delete
+  resourceTypeEnvironmentConfigs:
+    # The model is a choice of the environment, not of the build. Any OpenRouter
+    # model with tool calling works, for example a free one such as
+    # nvidia/nemotron-3-ultra-550b-a55b:free.
+    model: nvidia/nemotron-3-ultra-550b-a55b:free
+    maxTokens: 4096

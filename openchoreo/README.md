@@ -33,6 +33,7 @@ Everything belongs to one project, `support-desk`, in the `development` environm
 | gitea-mcp | Component | `service`, internal only |
 | lago-db | Resource | `postgres-partman` (ours) |
 | lago-redis | Resource | `valkey` |
+| openrouter | Resource | `llm-model` (ours), the model that both agents call |
 | lago-api | Component | `web-application`, with a `persistent-volume-claim` trait |
 | lago-worker | Component | `worker-with-shared-volume` (ours) |
 | lago-clock | Component | `worker` |
@@ -41,11 +42,12 @@ Everything belongs to one project, `support-desk`, in the `development` environm
 | lago-mcp | Component | `service`, internal only, built by OpenChoreo's `dockerfile-builder` |
 | desk-console | Component | `web-application`, built by OpenChoreo's `dockerfile-builder` |
 
-The four types marked "ours" are in `platform/`. They are namespaced in `default`, so nothing cluster-wide changes:
+The five types marked "ours" are in `platform/`. They are namespaced in `default`, so nothing cluster-wide changes:
 
 - **`support-desk-agent` (AgentType)** - Runs an agent as a Deployment that serves A2A. See the next section.
 - **`a2a-http` (EndpointType)** - Exposes the A2A endpoint of an agent, with A2A over HTTP. `support-desk-agent` allows it for the protocol `A2A`. See [How the A2A Endpoints Are Exposed](#how-the-a2a-endpoints-are-exposed).
 - **`postgres-partman` (ResourceType)** - The shipped `postgres` type with Lago's image, which has the `pg_partman` extension that Lago's migrations install. The shipped type runs plain `postgres:16-alpine`.
+- **`llm-model` (ResourceType)** - A model that a provider serves over the OpenAI API, such as OpenRouter. It copies the provider's key from OpenBao into a Secret, and outputs the base URL, the model, the token cap and a reference to the key. See [How the Agents Are Put Together](#how-the-agents-are-put-together).
 - **`worker-with-shared-volume` (ComponentType)** - The shipped `worker` type plus one volume owned by another component. `lago-worker` writes invoice PDFs to the volume that `lago-api` serves them from. The shipped types allow only the traits they list, so a type of our own avoids changing them.
 
 ---
@@ -74,12 +76,14 @@ The release freezes both: the prompt's text, and the image of each skill by its 
 
 The AgentType also renders the rest of what an agent needs:
 
+- **Model** - The outputs of the `openrouter` Resource, in the env vars that the Agent's `models.resources[].envBindings` names (`OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, `MAX_OUTPUT_TOKENS`, `OPENROUTER_API_KEY`). The type takes models of the ResourceType `llm-model` only, as the agent code calls the OpenAI API.
 - **Tool addresses** - The addresses of `gitea-mcp`, `lago-mcp` and `billing-agent`, in the env vars that each tool's `envBindings` names (`GITEA_MCP_URL`, `LAGO_MCP_URL`, `BILLING_AGENT_URL`).
 - **A2A** - `LISTEN_ADDR` and `PUBLIC_URL` for the endpoint named `a2a`, which each agent declares with the protocol `A2A` in its `workload.yaml`. `PUBLIC_URL` is the agent's in-cluster URL, so the agent card points to the same origin that callers resolve.
 - **Env, files and secrets** - The workload's own env vars and files, with secrets from OpenBao through SecretReferences.
 
 **How credentials flow:**
 
+- **The agents → OpenRouter** - The key reaches each agent as `OPENROUTER_API_KEY`, a reference to the Secret that the `openrouter` Resource copies from OpenBao into the project's namespace. The control plane never sees it.
 - **support-triage → gitea-mcp** - The agent sends no credentials. gitea-mcp holds the triage bot's Gitea token, a file mounted from the `support-desk-triage-bot` secret (`GITEA_ACCESS_TOKEN_FILE`), and acts as the triage bot in Gitea.
 - **billing-agent → lago-mcp** - The agent sends no credentials. lago-mcp holds the Lago API key from the `support-desk-lago` secret (`LAGO_API_KEY`) and calls Lago with it.
 - **support-triage → billing-agent** - Plain A2A inside the cluster, with no authentication yet.
@@ -128,7 +132,7 @@ The Agent takes its workload from that Workload. Each new image cuts a new relea
 **Key notes:**
 
 - **Entrypoint** - A workload descriptor has no command, so each agent's Dockerfile builds only that agent and sets it as the `ENTRYPOINT`.
-- **Model** - The model is a choice of the environment, not of the build. Each Agent's binding in `development` sets `OPENROUTER_MODEL` with `workloadOverrides`, in `agents/<name>.yaml`, so changing the model needs no new build.
+- **Model** - The model is a choice of the environment, not of the build. It is the `openrouter` Resource (`app/openrouter.yaml`), whose binding in `development` sets the model, so changing the model needs no new build. The agents' `workload.yaml` still sets `OPENROUTER_API_KEY` and `MAX_OUTPUT_TOKENS`. The Resource's values win, as the type renders them as env vars, which take precedence over the workload's `envFrom`.
 - **Credentials** - The descriptors reference secrets by name (`secretKeyRef`), as the values stay in OpenBao.
 
 The console is built the same way, as a Component. `desk-console` names `dockerfile-builder` in its `spec.workflow`, its build runs `console/Dockerfile`, and the build writes the Workload `desk-console-workload` from `console/workload.yaml`. Its release binding adds the public links to Gitea and Lago with `workloadOverrides`, as these depend on the environment.
@@ -219,16 +223,16 @@ echo "$NS"
 
 ### Step 5: Deploy Lago, Gitea and the MCP Servers
 
-Start with Lago's database and Redis, which are Resources:
+Start with the Resources: Lago's database and Redis, and `openrouter`, the model of the two agents:
 
 ```bash
-kubectl apply -f openchoreo/app/lago-data.yaml
+kubectl apply -f openchoreo/app/lago-data.yaml -f openchoreo/app/openrouter.yaml
 ```
 
 A Resource has no autoDeploy, so point each binding at its Resource's release. If a Resource has no release yet, wait a few seconds and run this again:
 
 ```bash
-for r in lago-db lago-redis; do
+for r in lago-db lago-redis openrouter; do
   release=$(kubectl get resource "$r" -n default -o jsonpath='{.status.latestRelease.name}')
   if [ -n "$release" ]; then
     kubectl patch resourcereleasebinding "$r-development" -n default --type=merge \
@@ -311,7 +315,7 @@ These two secret references refresh every minute, so `gitea-mcp` starts shortly 
 
 ### Step 7: Deploy and Build the Agents
 
-Apply the two Agents. Each file applies the Agent's binding in `development` first, with the model, then the Agent, and then the Endpoint for the agent's A2A endpoint:
+Apply the two Agents. Each file applies the Agent's binding in `development` first, then the Agent, and then the Endpoint for the agent's A2A endpoint:
 
 ```bash
 kubectl apply -f openchoreo/agents/billing-agent.yaml -f openchoreo/agents/support-triage.yaml
@@ -341,7 +345,7 @@ kubectl get endpoints.openchoreo.dev,endpointreleasebindings -n default
 kubectl get endpointreleasebinding billing-agent-a2a-development -n default -o jsonpath='{.status.urls.project}'
 ```
 
-To deploy a change to an agent, push it to GitHub and apply a copy of its build file under a new name (for example, `support-triage-build-02`), as a WorkflowRun runs once. To change an agent's model, edit `OPENROUTER_MODEL` in its binding in `agents/<name>.yaml` and apply the file again. That needs no new build.
+To deploy a change to an agent, push it to GitHub and apply a copy of its build file under a new name (for example, `support-triage-build-02`), as a WorkflowRun runs once. To change the model, edit `model` in the binding of the `openrouter` Resource in `app/openrouter.yaml` and apply the file again. Both agents use it, and it needs no new build.
 
 ### Step 8: Deploy and Build the Console
 
