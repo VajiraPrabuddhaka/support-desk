@@ -60,10 +60,10 @@ spec:
 
   tools:
     mcp:
-      - project: support-desk
-        component: lago-mcp
-        name: mcp
-        visibility: project
+      - component:                         # the endpoint mcp of the Component lago-mcp
+          project: support-desk
+          name: lago-mcp
+          endpoint: mcp
         envBindings:
           address: LAGO_MCP_URL
         # The tools this agent offers the model; the code keeps the same list.
@@ -95,13 +95,14 @@ spec:
 
   # The billing policy: who may be told what, and the only changes allowed. The
   # image holds agents/billing-agent/skills/billing-policy, pushed from your
-  # machine (see openchoreo/README.md). It is pinned by digest in each release
-  # and mounted at /skills/billing-policy.
+  # machine (see openchoreo/README.md). support-desk-agent mounts it at
+  # /skills/billing-policy, and the data plane pulls it when the pod starts.
   workspace:
-    skills:
+    volumes:
       - name: billing-policy
-        source:
-          oci: host.k3d.internal:10082/support-desk/skills/billing-policy:v1
+        type: skill
+        parameters:
+          image: host.k3d.internal:10082/support-desk/skills/billing-policy:v1
 ---
 # billing-agent's A2A endpoint, exposed through a2a-http, the type that
 # support-desk-agent allows for A2A. The Endpoint is the agent's, so deleting the

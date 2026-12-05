@@ -60,30 +60,31 @@ spec:
 
   tools:
     mcp:
-      - project: support-desk
-        component: gitea-mcp
-        name: mcp
-        visibility: project
+      - component:                         # the endpoint mcp of the Component gitea-mcp
+          project: support-desk
+          name: gitea-mcp
+          endpoint: mcp
         envBindings:
           address: GITEA_MCP_URL
         tools: [list_issues, issue_read, issue_write, search_issues, label_read]
     a2a:
-      - project: support-desk
-        agent: billing-agent
-        name: a2a
-        visibility: project
+      - agent:                             # the endpoint a2a of the Agent billing-agent
+          project: support-desk
+          name: billing-agent
+          endpoint: a2a
         envBindings:
           address: BILLING_AGENT_URL
 
   # The triage rubric: labels, priorities and the note format. The image holds
   # agents/support-triage/skills/triage-rubric, pushed from your machine (see
-  # openchoreo/README.md). It is pinned by digest in each release and mounted at
-  # /skills/triage-rubric.
+  # openchoreo/README.md). support-desk-agent mounts it at /skills/triage-rubric,
+  # and the data plane pulls it when the pod starts.
   workspace:
-    skills:
+    volumes:
       - name: triage-rubric
-        source:
-          oci: host.k3d.internal:10082/support-desk/skills/triage-rubric:v1
+        type: skill
+        parameters:
+          image: host.k3d.internal:10082/support-desk/skills/triage-rubric:v1
 ---
 # support-triage's A2A endpoint, exposed through a2a-http, the type that
 # support-desk-agent allows for A2A. The Endpoint is the agent's, so deleting the

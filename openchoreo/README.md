@@ -57,7 +57,7 @@ Each Agent splits its instructions in two, and the agent code reads both from fi
 | Part | Where it comes from | Mounted at |
 |---|---|---|
 | **System prompt** (role and steps) | `agents/<name>/prompt.md`, which the build copies into the Workload as the file `prompt.md`, and which `spec.systemPrompt.valueFrom.workloadFile` names | `/var/run/openchoreo/prompt/system-prompt.md` (`AGENT_SYSTEM_PROMPT_FILE`) |
-| **Skills** (rules: the triage rubric, the billing policy) | `agents/<name>/skills/<skill>/SKILL.md`, as an image that the Agent controller pins by digest | `/skills/<skill>` (`AGENT_SKILLS_DIR`) |
+| **Skills** (rules: the triage rubric, the billing policy) | `agents/<name>/skills/<skill>/SKILL.md`, as an image that a workspace volume of the type `skill` names, which the data plane pulls | `/skills/<skill>` (`AGENT_SKILLS_DIR`) |
 
 The prompt comes in the way a component's config file does. The file stays in the source, the workload descriptor (`agents/<name>/workload.yaml`) names it with `valueFrom.path`, and the build copies its content into the Workload (`files[].value`). The Agent then says which file is its system prompt:
 
@@ -70,7 +70,7 @@ spec:
 
 The release freezes the file's text as the agent's system prompt, and the AgentType mounts it for the agent. Every agent type reads it the same way, as `agent.systemPrompt`, and nobody creates a ConfigMap by hand.
 
-The release freezes both, so every release records exactly what its agent ran with. Without these files, for example in Docker Compose, the agents use the copies built into their binaries.
+The release freezes both: the prompt's text, and the image of each skill by its reference. Without these files, for example in Docker Compose, the agents use the copies built into their binaries.
 
 The AgentType also renders the rest of what an agent needs:
 
@@ -142,11 +142,6 @@ Before you begin, ensure you have:
 - OpenChoreo running on a local k3d or kind cluster, built from `feat/agent-kinds` and installed with the workflow plane (`--with-build` in the k3d installer). A build writes an Agent's Workload with `occ workload create --agent`, so the cluster needs the `openchoreo-cli` image from that branch as well. The steps use the current kube context, so switch to the cluster first (e.g., `kubectl config use-context kind-openchoreo`).
 - The local setup that the k3d installer gives you, which a kind cluster has to match: the cluster reaches your machine as `host.k3d.internal`, the registry is at `localhost:10082`, and the data plane gateway is at `openchoreoapis.localhost:19080`.
 - The code on GitHub. The Agents, the console and their builds use the `main` branch of https://github.com/VajiraPrabuddhaka/support-desk. To build your own changes, push them to your fork and change `repository.url` in `agents/*.yaml`, `app/desk-console.yaml` and `build/*-build.yaml`.
-- The Agent controller allowed to pin skills from the cluster's registry over HTTP:
-  ```bash
-  kubectl -n openchoreo-control-plane set env deployment/controller-manager \
-    AGENT_SKILL_INSECURE_REGISTRIES=host.k3d.internal:10082
-  ```
 - Docker, Go 1.26 or later, `jq` and `kubectl` on your machine
 - A `.env` with your OpenRouter key: `./scripts/init-env.sh` creates it with generated secrets, and then you set `OPENROUTER_API_KEY` (see the main [README](../README.md))
 - Memory for about 4 GB of extra pods. If the Docker Compose version of the support desk runs on the same Docker VM, stop it first with `docker compose down`.
@@ -186,7 +181,7 @@ The two bots' Gitea tokens follow in Step 6, once Gitea is seeded.
 
 ### Step 2: Push the Skill Images
 
-OpenChoreo builds the agents and the console, in Steps 7 and 8. An Agent takes a skill only from an OCI image, though, so build the two skill images and push them to the cluster's registry, which your machine reaches as `localhost:10082` and the cluster as `host.k3d.internal:10082`:
+OpenChoreo builds the agents and the console, in Steps 7 and 8. `support-desk-agent` mounts a skill from an OCI image, though, so build the two skill images and push them to the cluster's registry, which your machine reaches as `localhost:10082` and the cluster as `host.k3d.internal:10082`:
 
 ```bash
 for skill in agents/support-triage/skills/triage-rubric agents/billing-agent/skills/billing-policy; do
@@ -196,7 +191,7 @@ for skill in agents/support-triage/skills/triage-rubric agents/billing-agent/ski
 done
 ```
 
-A skill image holds the skill's files at its root, as the Agent controller and the image volume that mounts it expect. The tags match the image references in `agents/*.yaml`. To ship a change to a skill, push it under a new tag and update the reference, so that a new release picks it up.
+A skill image holds the skill's files at its root, as the image volume that mounts it expects. The data plane pulls it when the agent's pod starts. The tags match the image references in `agents/*.yaml`. To ship a change to a skill, push it under a new tag and update the reference, so that a new release picks it up.
 
 ### Step 3: Apply the Platform Kinds
 
@@ -337,7 +332,7 @@ kubectl wait --for=condition=Ready agentreleasebinding/billing-agent-development
   agentreleasebinding/support-triage-development -n default --timeout=10m
 ```
 
-Once a build writes the Workload, the Agent controller pins the skills, cuts a release and binds it to `development`.
+Once a build writes the Workload, the Agent controller cuts a release and binds it to `development`.
 
 The agents' Endpoints wait for the same Workloads, as an Endpoint checks the agent's `a2a` endpoint in it. Once the agents are deployed, each Endpoint deploys to `development` and reports the agent's in-cluster URL:
 
@@ -428,7 +423,7 @@ Each agent's `Dockerfile` and `workload.yaml` are next to its code in `agents/<n
 ## Known Limits
 
 - **Agent builds** - A build starts from a WorkflowRun that you apply. Agents do not build on a push yet (`autoBuild`).
-- **Skills** - An Agent takes a skill only from an OCI image, so you build and push the skills' images yourself. Skills from Git are not supported yet.
+- **Skills** - `support-desk-agent` mounts a skill only from an OCI image, so you build and push the skills' images yourself. A type could also fetch a skill from Git (e.g., with an init container), but this one does not.
 - **Seed** - It runs from your machine, as there is no one-off job type.
 - **Environments** - Only `development`. An Agent deploys to the first environment of its project's pipeline.
 - **A2A** - The call between the agents is not authenticated yet.
