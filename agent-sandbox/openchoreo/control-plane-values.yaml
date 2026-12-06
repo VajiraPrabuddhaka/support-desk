@@ -1,0 +1,38 @@
+# Helm values for OpenChoreo's control plane chart (openchoreo-control-plane), to
+# add to the values it was installed with. They are not a Kubernetes object, so
+# do not apply this file with kubectl. See ../README.md, Step 2.
+#
+# The resource tree of the portal starts from the objects that OpenChoreo applies,
+# and finds their children by the rules of the OpenChoreo API server. Its built-in
+# rules know a Deployment's pods, but not a SandboxWarmPool's sandboxes, so the
+# tree of an agent on agent-sandbox stops at the pool, and the portal cannot show
+# the agent's logs.
+#
+# This rule walks from an agent's pool to its Sandboxes, and from each Sandbox to
+# its pod and its workspace claim. Each of them has a controller owner reference
+# to its parent, so the default matcher (owner reference) finds them. The cluster
+# agent reads the Sandboxes with the ClusterRole in platform/cluster-agent-rbac.yaml.
+openchoreoApi:
+  config:
+    resourceTree:
+      rules:
+        - root:
+            group: extensions.agents.x-k8s.io
+            version: v1beta1
+            kind: SandboxWarmPool
+            resource: sandboxwarmpools
+          children:
+            - kind:
+                group: agents.x-k8s.io
+                version: v1beta1
+                kind: Sandbox
+                resource: sandboxes
+              children:
+                - kind:
+                    version: v1
+                    kind: Pod
+                    resource: pods
+                - kind:
+                    version: v1
+                    kind: PersistentVolumeClaim
+                    resource: persistentvolumeclaims

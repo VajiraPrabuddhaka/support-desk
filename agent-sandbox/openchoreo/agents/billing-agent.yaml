@@ -1,0 +1,152 @@
+# billing-agent in sandboxes of agent-sandbox: answers billing questions from
+# GeoGrid's tickets, working in Lago through lago-mcp. support-triage calls it
+# over A2A. It is the Agent of /openchoreo/agents/billing-agent.yaml, on the type
+# agent-sandbox.
+#
+# Only the type differs, and the binding's settings for it. The code, the prompt,
+# the model, the tools and the skill are the ones of the main guide: a WorkflowRun
+# of dockerfile-builder (../build/billing-agent-build.yaml) builds
+# agents/billing-agent/Dockerfile, and writes the Agent's Workload from
+# agents/billing-agent/workload.yaml.
+#
+# An Agent's type cannot change. If billing-agent exists on another type, delete
+# it first (see ../../README.md, Step 3).
+#
+# Order matters: kubectl applies these top to bottom. The AgentReleaseBinding
+# exists before the Agent, so autoDeploy points it at the first release.
+apiVersion: openchoreo.dev/v1alpha1
+kind: AgentReleaseBinding
+metadata:
+  name: billing-agent-development
+  namespace: default
+spec:
+  owner:
+    projectName: support-desk
+    agentName: billing-agent
+  environment: development
+  # What agent-sandbox takes per environment (see ../platform/agent-type.yaml).
+  # The model of this environment is on the binding of the openrouter Resource
+  # (/openchoreo/app/openrouter.yaml), which both agents use.
+  agentTypeEnvironmentConfigs:
+    # One sandbox, so every request reaches the same workspace.
+    replicas: 1
+    workspaceSize: 1Gi
+    # On a cluster that has a sandbox runtime, name its RuntimeClass here. Without
+    # one, a sandbox runs on the node's default runtime.
+    # runtimeClassName: gvisor
+---
+apiVersion: openchoreo.dev/v1alpha1
+kind: Agent
+metadata:
+  name: billing-agent
+  namespace: default
+spec:
+  owner:
+    projectName: support-desk
+  agentType:
+    kind: AgentType
+    name: agent-sandbox
+  autoDeploy: true
+
+  workflow:
+    kind: ClusterWorkflow
+    name: dockerfile-builder
+    parameters:
+      repository:
+        url: https://github.com/VajiraPrabuddhaka/support-desk
+        revision:
+          branch: main
+        appPath: /agents/billing-agent
+      docker:
+        context: /
+        filePath: /agents/billing-agent/Dockerfile
+
+  # The system prompt is the file prompt.md of the Workload that the build
+  # writes. The release freezes its text, and the AgentType hands it to the agent.
+  systemPrompt:
+    valueFrom:
+      workloadFile: prompt.md
+
+  # The model: the openrouter Resource of the project (/openchoreo/app/openrouter.yaml).
+  # Its outputs reach the agent under the env vars that the agent code reads.
+  models:
+    resources:
+      - ref: openrouter
+        envBindings:
+          baseUrl: OPENROUTER_BASE_URL
+          model: OPENROUTER_MODEL
+          maxTokens: MAX_OUTPUT_TOKENS
+          apiKey: OPENROUTER_API_KEY
+
+  tools:
+    mcp:
+      - component:                         # the endpoint mcp of the Component lago-mcp
+          project: support-desk
+          name: lago-mcp
+          endpoint: mcp
+        envBindings:
+          address: LAGO_MCP_URL
+        # The tools this agent offers the model; the code keeps the same list.
+        tools:
+          - get_customer
+          - list_customers
+          - get_customer_current_usage
+          - list_invoices
+          - list_customer_invoices
+          - get_invoice
+          - find_invoice_by_number
+          - download_invoice
+          - get_fee
+          - list_payments
+          - list_customer_payments
+          - get_payment
+          - list_credit_notes
+          - get_credit_note
+          - list_coupons
+          - get_coupon
+          - list_applied_coupons
+          - list_subscriptions
+          - list_customer_subscriptions
+          - get_subscription
+          - list_plans
+          - get_plan
+          - void_invoice
+          - apply_coupon
+
+  # The billing policy: who may be told what, and the only changes allowed. The
+  # image holds agents/billing-agent/skills/billing-policy, pushed from your
+  # machine (see /openchoreo/README.md). agent-sandbox mounts it at
+  # /skills/billing-policy in every sandbox, and the data plane pulls it when the
+  # sandbox's pod starts.
+  workspace:
+    volumes:
+      - name: billing-policy
+        type: skill
+        parameters:
+          image: host.k3d.internal:10082/support-desk/skills/billing-policy:v1
+---
+# billing-agent's A2A endpoint, exposed through a2a-http, the type that
+# agent-sandbox allows for A2A. It routes to the Service that agent-sandbox
+# renders for the agent, which selects the pods of the agent's sandboxes. The
+# Endpoint is the agent's, so deleting the agent deletes it. support-triage gets
+# the Service's address from tools.a2a, as in the main guide.
+apiVersion: openchoreo.dev/v1alpha1
+kind: Endpoint
+metadata:
+  name: billing-agent-a2a
+  namespace: default
+spec:
+  owner:
+    projectName: support-desk
+    agentName: billing-agent
+  type:
+    kind: EndpointType
+    name: a2a-http
+  visibility: [project]
+  backendRefs:
+    - name: billing-agent
+      kind: Agent
+      agent:
+        name: billing-agent
+        endpoint: a2a
+  autoDeploy: true
