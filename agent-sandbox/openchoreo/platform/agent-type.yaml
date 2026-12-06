@@ -1,0 +1,388 @@
+# AgentType that runs an agent in sandboxes of agent-sandbox, the Kubernetes SIG
+# Apps project.
+#
+# An agent of this type is the program that runs on support-desk-agent
+# (/openchoreo/platform/agent-type.yaml): an A2A server in a pod, with the same
+# env vars and mounts. What differs is what keeps the pod. Here it is a
+# SandboxWarmPool, which keeps `replicas` sandboxes of the agent's
+# SandboxTemplate. Each sandbox is one pod with a workspace volume of its own.
+# Nothing claims the sandboxes, so they stay in the pool, and the agent's
+# Service sends requests to them.
+#
+# What an agent of this type gets on top of support-desk-agent:
+# - A workspace at /workspace, which AGENT_WORKSPACE_DIR names. It is the one
+#   place besides /tmp where the agent can write.
+# - The RuntimeClass of the environment (runtimeClassName, e.g., gvisor or
+#   kata-qemu), which is what isolates a sandbox from the node.
+#
+# Like support-desk-agent, it takes its model from a Resource of the ResourceType
+# llm-model under Agent.spec.models.resources, and mounts each workspace volume of
+# the type skill at /skills/<name>, from the image that its parameters.image names.
+#
+# The type renders no Sandbox and no SandboxClaim, for the following reasons:
+# - A running Sandbox keeps its pod when its pod template changes, so a new
+#   release would not reach the agent.
+# - A pool never replaces a sandbox that is claimed, so a SandboxClaim has the
+#   same problem.
+# A pool with the update strategy Recreate deletes its sandboxes when the
+# template changes, and creates new ones from it.
+#
+# What this costs:
+# - A release replaces every sandbox at once, as a pool has no rolling update.
+#   The agent is down until a new sandbox is ready.
+# - A workspace lives as long as its sandbox. A release or a scale-down deletes
+#   the sandbox. The pool also replaces a sandbox that is not ready once it is
+#   older than the pool's grace period (5 minutes by default), so a crash of the
+#   agent can cost the workspace too.
+# - With more than one replica, the next request of a conversation can reach
+#   another sandbox, whose workspace does not have the earlier files.
+#
+# It needs agent-sandbox 1.0 with its extensions in the data plane (tested with
+# v1.0.12, API v1beta1), cluster-agent-rbac.yaml, and a default StorageClass for
+# the workspaces.
+#
+# Not here yet: per-dependency tokens and an egress policy, as on
+# support-desk-agent.
+apiVersion: openchoreo.dev/v1alpha1
+kind: AgentType
+metadata:
+  name: agent-sandbox
+  namespace: default
+  labels:
+    openchoreo.dev/ai-category: agent
+    openchoreo.dev/agent-runtime: agent-sandbox
+  annotations:
+    openchoreo.dev/display-name: "Agent on agent-sandbox"
+    openchoreo.dev/description: >-
+      Runs an agent in sandboxes of agent-sandbox. Each replica is a sandbox
+      with a workspace volume of its own, on the RuntimeClass of the
+      environment.
+spec:
+  # No object of this type is a Kubernetes workload, so OpenChoreo takes the
+  # readiness from readyWhen (on the pool, below).
+  workloadType: agent-sandbox
+
+  # As on support-desk-agent: dockerfile-builder builds the image from the
+  # agent's Dockerfile, and writes its Workload from the agent's workload.yaml.
+  allowedWorkflows:
+    - kind: ClusterWorkflow
+      name: dockerfile-builder
+
+  # The type renders a Service for the agent, as support-desk-agent does, so an
+  # Endpoint of a2a-http (/openchoreo/platform/endpoint-type.yaml) can route to it.
+  allowedEndpoints:
+    - protocols: [A2A]
+      ref:
+        kind: EndpointType
+        name: a2a-http
+      default: true
+
+  environmentConfigs:
+    openAPIV3Schema:
+      type: object
+      properties:
+        replicas:
+          type: integer
+          default: 1
+          minimum: 0
+          description: >-
+            The number of sandboxes. 0 stops the agent in this environment and
+            deletes its sandboxes with their workspaces.
+        runtimeClassName:
+          type: string
+          default: ""
+          description: >-
+            The RuntimeClass of the sandboxes (e.g., gvisor or kata-qemu). Empty
+            runs them on the node's default runtime, which isolates an agent no
+            more than a Deployment does.
+        workspaceSize:
+          type: string
+          default: 1Gi
+          pattern: "^[1-9][0-9]*(Mi|Gi)$"
+          description: The size of the workspace volume of each sandbox.
+        resources:
+          type: object
+          default: {}
+          properties:
+            requests:
+              type: object
+              default: {}
+              properties:
+                cpu: {type: string, default: "100m"}
+                memory: {type: string, default: "128Mi"}
+            limits:
+              type: object
+              default: {}
+              properties:
+                cpu: {type: string, default: "1"}
+                memory: {type: string, default: "512Mi"}
+        imagePullPolicy:
+          type: string
+          default: IfNotPresent
+          enum: [Always, IfNotPresent, Never]
+
+  preRenderValidations:
+    - rule: ${agent.systemPrompt != ""}
+      message: "Agents of this type need a system prompt: set spec.systemPrompt.value or spec.systemPrompt.valueFrom.workloadFile."
+    - rule: ${"a2a" in workload.endpoints}
+      message: "Agents of this type serve A2A on an endpoint named a2a."
+    - rule: ${workload.endpoints.?a2a.?protocol.orValue("") == "A2A"}
+      message: "The a2a endpoint of an agent of this type needs the protocol A2A."
+    - rule: ${size(agent.models.resources) > 0 && agent.models.resources.all(r, r.resourceType == "llm-model")}
+      message: "Agents of this type need a model Resource of the ResourceType llm-model under spec.models.resources."
+    # The type knows one type of workspace volume: a skill, which it mounts from
+    # the image that parameters.image names. It refuses any other volume.
+    - rule: ${workspace.volumes.all(v, v.type == "skill" && has(v.parameters.image))}
+      message: "This type mounts skill volumes only. Each one needs parameters.image."
+
+  resources:
+    - id: serviceaccount
+      template:
+        apiVersion: v1
+        kind: ServiceAccount
+        metadata:
+          name: ${metadata.name}
+          namespace: ${metadata.namespace}
+          labels: ${metadata.labels}
+        automountServiceAccountToken: false
+
+    # The system prompt as the release froze it, for the agent to read as a file.
+    - id: system-prompt
+      template:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: ${metadata.name}-prompt
+          namespace: ${metadata.namespace}
+          labels: ${metadata.labels}
+        data:
+          system-prompt.md: ${agent.systemPrompt}
+
+    # The agent's pod, as a SandboxTemplate. The pool below creates the
+    # sandboxes from it. The pod is the one of support-desk-agent, with the
+    # following differences:
+    # - The RuntimeClass of the environment, when it sets one.
+    # - The workspace volume at /workspace. It is not among the volumes here:
+    #   agent-sandbox adds it to the pod from the volume claim template.
+    # - An annotation that keeps the cluster autoscaler from evicting the pod.
+    #   agent-sandbox marks the pods of a pool as safe to evict, as it expects
+    #   idle spares, and these pods serve requests.
+    # - AGENT_CONFIG_HASH, a hash of the system prompt and of the workload's
+    #   plain env vars and files. The agent does not read it. The pod reads all
+    #   of these from ConfigMaps whose names stay the same, so without it a
+    #   change to them (e.g., a new prompt.md, or an env var that the binding
+    #   overrides) would leave the pod spec as it was, and the pool replaces a
+    #   sandbox only when the pod spec changes. For a Deployment, OpenChoreo
+    #   does this itself with an annotation on the pod template, which a pool
+    #   does not look at. The model needs no hash, as its outputs are env vars
+    #   in the pod spec itself.
+    - id: sandbox-template
+      template:
+        apiVersion: extensions.agents.x-k8s.io/v1beta1
+        kind: SandboxTemplate
+        metadata:
+          name: ${metadata.name}
+          namespace: ${metadata.namespace}
+          labels: ${metadata.labels}
+        spec:
+          podTemplate:
+            metadata:
+              labels: ${metadata.podSelectors}
+              annotations:
+                cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+            spec:
+              serviceAccountName: ${metadata.name}
+              automountServiceAccountToken: false
+              runtimeClassName: |
+                ${environmentConfigs.runtimeClassName != "" ? environmentConfigs.runtimeClassName : oc_omit()}
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 65532
+                runAsGroup: 65532
+                fsGroup: 65532
+                seccompProfile:
+                  type: RuntimeDefault
+              volumes: |
+                ${dyn(configurations.toVolumes() + dependencies.toVolumes()) + [
+                    {"name": "system-prompt", "configMap": {"name": metadata.name + "-prompt"}},
+                    {"name": "tmp", "emptyDir": {}}]
+                  + workspace.volumes.transformList(i, v, {"name": "skill-" + string(i), "image": {"reference": v.parameters.image}})}
+              containers:
+                - name: main
+                  image: ${workload.container.image}
+                  imagePullPolicy: ${environmentConfigs.imagePullPolicy}
+                  command: |
+                    ${has(workload.container.command) ? workload.container.command : oc_omit()}
+                  args: |
+                    ${has(workload.container.args) ? workload.container.args : oc_omit()}
+                  ports:
+                    - name: a2a
+                      containerPort: ${workload.endpoints.a2a.port}
+                  env: |
+                    ${dyn(dependencies.toContainerEnvs()) + [
+                      {"name": "AGENT_ID", "value": metadata.agentNamespace + "/" + metadata.projectName + "/"
+                          + metadata.agentName + "@" + metadata.environmentName},
+                      {"name": "AGENT_SYSTEM_PROMPT_FILE", "value": "/var/run/openchoreo/prompt/system-prompt.md"},
+                      {"name": "AGENT_WORKSPACE_DIR", "value": "/workspace"},
+                      {"name": "AGENT_CONFIG_HASH", "value": oc_hash(agent.systemPrompt + "\n"
+                          + configurations.configs.envs.map(e, e.name + "=" + e.value).join("\n") + "\n"
+                          + configurations.configs.files.map(f, f.name + "=" + f.value).join("\n"))},
+                      {"name": "LISTEN_ADDR", "value": ":" + string(workload.endpoints.a2a.port)},
+                      {"name": "PUBLIC_URL", "value": "http://" + metadata.agentName + "." + metadata.namespace
+                          + ".svc.cluster.local:" + string(workload.endpoints.a2a.port)}]
+                      + (size(workspace.volumes) > 0 ? [{"name": "AGENT_SKILLS_DIR", "value": "/skills"}] : [])}
+                  envFrom: ${configurations.toContainerEnvFrom()}
+                  resources:
+                    requests:
+                      cpu: ${environmentConfigs.resources.requests.cpu}
+                      memory: ${environmentConfigs.resources.requests.memory}
+                    limits:
+                      cpu: ${environmentConfigs.resources.limits.cpu}
+                      memory: ${environmentConfigs.resources.limits.memory}
+                  securityContext:
+                    readOnlyRootFilesystem: true
+                    allowPrivilegeEscalation: false
+                    capabilities:
+                      drop: [ALL]
+                  # Each skill is mounted read-only at /skills/<name>, so the
+                  # agent writes its files to the workspace or to /tmp.
+                  volumeMounts: |
+                    ${dyn(configurations.toContainerVolumeMounts() + dependencies.toContainerVolumeMounts()) + [
+                      {"name": "system-prompt", "mountPath": "/var/run/openchoreo/prompt", "readOnly": true},
+                      {"name": "tmp", "mountPath": "/tmp"},
+                      {"name": "workspace", "mountPath": "/workspace"}]
+                      + workspace.volumes.transformList(i, v, {"name": "skill-" + string(i), "mountPath": "/skills/" + v.name, "readOnly": true})}
+          # One workspace volume per sandbox. agent-sandbox names its claim
+          # workspace-<sandbox>, and the claim is deleted with the sandbox.
+          volumeClaimTemplates:
+            - metadata:
+                name: workspace
+              spec:
+                accessModes: [ReadWriteOnce]
+                resources:
+                  requests:
+                    storage: ${environmentConfigs.workspaceSize}
+          # agent-sandbox makes no NetworkPolicy for these sandboxes. Its default
+          # one admits only its own router, keeps the pod off every in-cluster
+          # address and points the pod's DNS at public resolvers, so the agent
+          # could not reach its tools. The pods stay under the policies that
+          # OpenChoreo applies to the project, as on support-desk-agent.
+          networkPolicyManagement: Unmanaged
+
+    # The sandboxes: the pool keeps `replicas` of them, built from the template
+    # above.
+    #
+    # The pool reports how many of its sandboxes are ready, and not which
+    # template they run. When a release changes the template, the pool deletes
+    # the old sandboxes on its next reconcile, so the agent can still count as
+    # ready for a moment before that.
+    - id: pool
+      readyWhen: |
+        ${has(applied.pool.status) && has(applied.pool.status.observedGeneration)
+          && applied.pool.status.observedGeneration == applied.pool.metadata.generation
+          && (applied.pool.spec.replicas == 0
+              || (has(applied.pool.status.readyReplicas)
+                  && applied.pool.status.readyReplicas >= applied.pool.spec.replicas))}
+      template:
+        apiVersion: extensions.agents.x-k8s.io/v1beta1
+        kind: SandboxWarmPool
+        metadata:
+          name: ${metadata.name}
+          namespace: ${metadata.namespace}
+          labels: ${metadata.labels}
+        spec:
+          replicas: ${environmentConfigs.replicas}
+          sandboxTemplateRef:
+            name: ${metadata.name}
+          updateStrategy:
+            type: Recreate                      # OnReplenish, the default, would keep the sandboxes of the old release
+
+    # As on support-desk-agent: callers resolve the agent's A2A address from this
+    # Service, and the agent's Endpoint (a2a-http) routes to it. It selects the
+    # pods of every sandbox in the pool.
+    - id: service
+      template:
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: ${metadata.agentName}
+          namespace: ${metadata.namespace}
+          labels: ${metadata.labels}
+        spec:
+          type: ClusterIP
+          selector: ${metadata.podSelectors}
+          ports: ${workload.toServicePorts()}
+
+    # The workload's own env vars, files and secrets, as the shipped worker type
+    # renders them.
+    - id: env-config
+      forEach: ${configurations.toConfigEnvsByContainer()}
+      var: envConfig
+      template:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: ${envConfig.resourceName}
+          namespace: ${metadata.namespace}
+        data: |
+          ${envConfig.envs.transformMapEntry(index, env, {env.name: env.value})}
+    - id: file-config
+      forEach: ${configurations.toConfigFileList()}
+      var: config
+      template:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: ${config.resourceName}
+          namespace: ${metadata.namespace}
+        data:
+          ${config.name}: |
+            ${config.value}
+    - id: secret-env-external
+      forEach: ${configurations.toSecretEnvsByContainer()}
+      var: secretEnv
+      template:
+        apiVersion: external-secrets.io/v1
+        kind: ExternalSecret
+        metadata:
+          name: ${secretEnv.resourceName}
+          namespace: ${metadata.namespace}
+        spec:
+          refreshInterval: 15s
+          secretStoreRef:
+            name: ${dataplane.secretStore}
+            kind: ClusterSecretStore
+          target:
+            name: ${secretEnv.resourceName}
+            creationPolicy: Owner
+          data: |
+            ${secretEnv.envs.map(secret, {
+              "secretKey": secret.name,
+              "remoteRef": {
+                "key": secret.remoteRef.key,
+                ?"property": secret.remoteRef.?property
+              }
+            })}
+    - id: secret-file-external
+      forEach: ${configurations.toSecretFileList()}
+      var: file
+      template:
+        apiVersion: external-secrets.io/v1
+        kind: ExternalSecret
+        metadata:
+          name: ${file.resourceName}
+          namespace: ${metadata.namespace}
+        spec:
+          refreshInterval: 15s
+          secretStoreRef:
+            name: ${dataplane.secretStore}
+            kind: ClusterSecretStore
+          target:
+            name: ${file.resourceName}
+            creationPolicy: Owner
+          data:
+            - secretKey: ${file.name}
+              remoteRef:
+                key: ${file.remoteRef.key}
+                property: |
+                  ${has(file.remoteRef.property) ? file.remoteRef.property : oc_omit()}

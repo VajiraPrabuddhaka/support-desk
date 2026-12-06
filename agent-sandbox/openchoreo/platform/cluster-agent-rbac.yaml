@@ -1,0 +1,44 @@
+# Lets OpenChoreo's cluster agent apply the kinds that agent-sandbox renders
+# (agent-type.yaml). The cluster agent is what applies a release to the data
+# plane, and its own ClusterRole lists kinds one by one, with none of
+# agent-sandbox's.
+#
+# It reads the Sandboxes and the SandboxClaims as well, as the control plane
+# reads the data plane through the cluster agent: the health of a release and
+# the resource tree of the portal. It does not write them, as agent-sandbox's
+# own controller creates the Sandboxes from the pool, with their pods and
+# volume claims, and nothing here claims a sandbox.
+#
+# Apply it to the data plane cluster. The ClusterRole of the cluster agent comes
+# from OpenChoreo's Helm chart, so this one sits next to it instead of changing it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openchoreo-cluster-agent-agent-sandbox
+  labels:
+    app.kubernetes.io/part-of: support-desk
+rules:
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxtemplates, sandboxwarmpools]
+    verbs: ["*"]
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [agents.x-k8s.io]
+    resources: [sandboxes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openchoreo-cluster-agent-agent-sandbox
+  labels:
+    app.kubernetes.io/part-of: support-desk
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: openchoreo-cluster-agent-agent-sandbox
+subjects:
+  - kind: ServiceAccount
+    name: cluster-agent-dataplane
+    namespace: openchoreo-data-plane
