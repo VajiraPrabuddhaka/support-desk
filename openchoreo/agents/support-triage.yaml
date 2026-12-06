@@ -96,8 +96,8 @@ spec:
 # support-desk-agent allows for A2A. The Endpoint is the agent's, so deleting the
 # agent deletes it. It asks for project visibility only, which is where the
 # console calls the agent from: its EndpointReleaseBinding reports the agent's
-# in-cluster URL. The console still sets that address by hand (TRIAGE_AGENT_URL),
-# as a Component cannot depend on an agent yet.
+# in-cluster URL. The console gets the same address through its dependency on
+# the agent (TRIAGE_AGENT_URL).
 apiVersion: openchoreo.dev/v1alpha1
 kind: Endpoint
 metadata:

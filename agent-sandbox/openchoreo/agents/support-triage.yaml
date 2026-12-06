@@ -110,8 +110,8 @@ spec:
 # agent-sandbox allows for A2A. It routes to the Service that agent-sandbox
 # renders for the agent, which selects the pods of the agent's sandboxes. The
 # Endpoint is the agent's, so deleting the agent deletes it. The console calls
-# the agent through that Service, at the address its Workload sets
-# (TRIAGE_AGENT_URL), as in the main guide.
+# the agent through that Service, at the address its dependency on the agent
+# resolves to (TRIAGE_AGENT_URL), as in the main guide.
 apiVersion: openchoreo.dev/v1alpha1
 kind: Endpoint
 metadata:

@@ -363,7 +363,7 @@ kubectl get workflowrun desk-console-build-01 -n default -w
 kubectl wait --for=condition=Ready releasebinding/desk-console-development -n default --timeout=10m
 ```
 
-The console is the `desk-console` Component, a `web-application`. It reaches Gitea and the Lago API through endpoint dependencies, like any other component. support-triage is the exception: a Component cannot depend on an Agent yet, so the Workload sets `TRIAGE_AGENT_URL` to `http://support-triage:8001`, the agent's Service in the project's namespace. The agent's network policy lets in every pod of the project, so the call goes through.
+The console is the `desk-console` Component, a `web-application`. It reaches Gitea, the Lago API and support-triage through endpoint dependencies. The dependency on support-triage names an agent instead of a component (`agent: support-triage`, endpoint `a2a`), so OpenChoreo sets `TRIAGE_AGENT_URL` to the agent's address in each environment, and the Cell Diagram shows the call. The agent's network policy lets in every pod of the project, so the call goes through.
 
 The console's name is kept short on purpose. OpenChoreo shortens a longer component name in the external hostname, so `support-console`, for example, would show up as `support-conso`.
 

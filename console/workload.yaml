@@ -28,6 +28,15 @@ dependencies:
       visibility: project
       envBindings:
         address: LAGO_API_URL
+    # support-triage is an Agent, so this names the agent and its A2A endpoint.
+    # OpenChoreo sets the agent's address in each environment, which is where
+    # the console reads its agent card and sends the tickets.
+    - project: support-desk
+      agent: support-triage
+      name: a2a
+      visibility: project
+      envBindings:
+        address: TRIAGE_AGENT_URL
 
 configurations:
   env:
@@ -35,11 +44,6 @@ configurations:
       value: ":8080"
     - name: SUPPORT_REPO
       value: geogrid/support
-    # A Component cannot declare a dependency on an Agent yet (a connection
-    # names a component, not an agent), so the console reaches support-triage
-    # by its Service name in the project's namespace.
-    - name: TRIAGE_AGENT_URL
-      value: http://support-triage:8001
     - name: GITEA_TOKEN_FILE
       value: /var/run/secrets/gitea/token
     # Only read with: the console shows the account, it changes nothing.
