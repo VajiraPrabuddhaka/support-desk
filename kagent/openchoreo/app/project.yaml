@@ -4,7 +4,8 @@
 # run on.
 #
 # A project's type cannot change. If support-desk exists with the type
-# `default`, delete it first (see ../../README.md).
+# `default`, delete it first, or keep it and apply worker-pool.yaml in place of
+# this file (see ../../README.md, Step 3).
 apiVersion: openchoreo.dev/v1alpha1
 kind: Project
 metadata:

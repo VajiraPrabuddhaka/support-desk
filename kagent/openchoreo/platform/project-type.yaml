@@ -13,7 +13,8 @@
 # - The WorkerPool `agents`, with the two labels by which kagent finds it.
 #
 # A project's type cannot change, so create the project with this type from the
-# start (see ../app/project.yaml).
+# start (see ../app/project.yaml). For a project that exists with another type,
+# ../app/worker-pool.yaml adds the same pool by hand.
 #
 # It needs kagent and Substrate in the data plane, and a ClusterRole that lets
 # OpenChoreo's cluster agent apply WorkerPools (cluster-agent-rbac.yaml).
