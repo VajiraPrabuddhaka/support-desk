@@ -16,6 +16,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
 )
 
 // triager runs triage jobs. A job sends one message to support-triage over A2A
@@ -128,7 +129,10 @@ func (t *triager) run(j *job) {
 	defer cancel()
 	slog.Info("triage started", "ticket", j.Ticket, "job", j.ID)
 
-	card, err := agentcard.DefaultResolver.Resolve(ctx, t.baseURL)
+	// The agent's address can carry a path, as on kagent's gateway
+	// (/agents/<namespace>/support-triage), and the resolver takes an address
+	// with a path for the card's own URL. So name the card's path.
+	card, err := agentcard.DefaultResolver.Resolve(ctx, t.baseURL, agentcard.WithPath(a2asrv.WellKnownAgentCardPath))
 	if err != nil {
 		j.fail("support-triage is not reachable: " + err.Error())
 		return
