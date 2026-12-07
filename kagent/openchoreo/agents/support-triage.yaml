@@ -3,8 +3,8 @@
 # Agent of /openchoreo/agents/support-triage.yaml, on the type agent-kagent.
 # See billing-agent.yaml for what differs.
 #
-# Put the digest of the image you pushed in place of SUPPORT_TRIAGE_DIGEST (see
-# ../../README.md, Step 6).
+# Put the digests of the images you pushed in place of SUPPORT_TRIAGE_DIGEST and
+# TRIAGE_RUBRIC_DIGEST (see ../../README.md, Step 6).
 #
 # Order matters: kubectl applies these top to bottom. The AgentReleaseBinding
 # exists before the Agent, so autoDeploy points it at the first release.
@@ -41,10 +41,13 @@ spec:
           value: geogrid/support
     endpoints:
       # kagent serves the agent's A2A endpoint on its gateway (port 8083), at
-      # /agents/<namespace>/support-triage. The console calls it there.
+      # /agents/<namespace>/support-triage, where <namespace> is the project's
+      # namespace in the data plane. With the base path, the address that the
+      # console's dependency on this endpoint resolves to is the whole one.
       a2a:
-        type: A2A
+        protocol: A2A
         port: 8083
+        basePath: /agents/dp-default-support-desk-development-d9be60f2/support-triage
 
   # The text of /agents/support-triage/prompt.md. The agent fills in {{REPO}},
   # {{OWNER}} and {{NAME}} from SUPPORT_REPO.
@@ -105,10 +108,10 @@ spec:
 
   tools:
     mcp:
-      - project: support-desk
-        component: gitea-mcp
-        name: mcp
-        visibility: project
+      - component:                         # the endpoint mcp of the Component gitea-mcp
+          project: support-desk
+          name: gitea-mcp
+          endpoint: mcp
         # The Agent API wants a binding. The agent does not read this env var:
         # kagent hands it the server itself, from the RemoteMCPServer.
         envBindings:
@@ -116,20 +119,21 @@ spec:
         # The tools the model may see. kagent enforces the list.
         tools: [list_issues, issue_read, issue_write, search_issues, label_read]
     a2a:
-      # agent-kagent hands the agent billing-agent's endpoint on kagent's
-      # gateway in this env var.
-      - project: support-desk
-        agent: billing-agent
-        name: a2a
-        visibility: project
+      # billing-agent's address on kagent's gateway, with the base path of its
+      # endpoint, reaches the agent in this env var.
+      - agent:                             # the endpoint a2a of the Agent billing-agent
+          project: support-desk
+          name: billing-agent
+          endpoint: a2a
         envBindings:
           address: BILLING_AGENT_URL
 
   # The triage rubric: labels, priorities and the note format. The image is the
-  # one of /openchoreo/README.md (Step 2). It is pinned by digest in each
-  # release, and kagent copies it to /skills/triage-rubric.
+  # one of /openchoreo/README.md (Step 2), pinned by digest, as kagent refuses a
+  # tag. kagent copies it to /skills/triage-rubric.
   workspace:
-    skills:
+    volumes:
       - name: triage-rubric
-        source:
-          oci: host.k3d.internal:10082/support-desk/skills/triage-rubric:v1
+        type: skill
+        parameters:
+          image: host.k3d.internal:10082/support-desk/skills/triage-rubric@sha256:TRIAGE_RUBRIC_DIGEST

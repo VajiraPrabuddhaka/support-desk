@@ -1,0 +1,41 @@
+# The WorkerPool of the support-desk project, for a project that exists with
+# another type, such as the `default` project of the main guide. A project's
+# type cannot change, so this adds by hand what the ProjectType agents-kagent
+# renders in the project's namespace: the pool `agents`, which agent-kagent
+# names in every Harness, and the ServiceAccount of its worker pods.
+#
+# OpenChoreo does not manage these objects, and they go with the namespace when
+# the project is deleted. The namespace is the project's in the data plane,
+# which OpenChoreo derives from the names default, support-desk and
+# development.
+#
+# A project of the type agents-kagent (project.yaml) needs none of this.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agents-worker
+  namespace: dp-default-support-desk-development-d9be60f2
+  labels:
+    app.kubernetes.io/part-of: support-desk
+---
+# The sandbox class and its SandboxConfig (gvisor-default) are the ones that
+# kagent's installer sets up. Keep the worker image on the version of Substrate
+# in the data plane.
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: agents
+  namespace: dp-default-support-desk-development-d9be60f2
+  labels:
+    app.kubernetes.io/part-of: support-desk
+    kagent.dev/worker-pool-name: agents
+    kagent.dev/worker-pool-namespace: dp-default-support-desk-development-d9be60f2
+spec:
+  replicas: 1
+  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.0
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: gvisor-default
+  template:
+    serviceAccountName: agents-worker

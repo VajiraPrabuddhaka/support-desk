@@ -6,9 +6,14 @@
 #   explicit command, and OpenChoreo's build writes a tag. So you build and
 #   push the image yourself, and put its digest in place of BILLING_AGENT_DIGEST
 #   (see ../../README.md, Step 6).
+# - The skill is pinned by digest as well, as kagent refuses a tag. Put the
+#   digest of its image in place of BILLING_POLICY_DIGEST.
+# - The endpoint is on kagent's gateway, at the base path where kagent serves
+#   the agent. support-triage calls billing-agent there.
 # - The system prompt is inline, as there is no build to copy it from a file. It
 #   is the text of /agents/billing-agent/prompt.md.
-# - The model is a Resource (../app/openrouter.yaml), not an env var with a key.
+# - The model Resource (../app/openrouter.yaml) becomes a kagent ModelConfig, so
+#   the Agent binds none of its outputs to env vars.
 # - The image and the skill are named as in the Deployment variant. Substrate
 #   pulls them itself, and agent-kagent hands it its own name for the registry.
 #
@@ -44,10 +49,12 @@ spec:
       command: [/usr/local/bin/agent]
     endpoints:
       # kagent serves the agent's A2A endpoint on its gateway (port 8083), at
-      # /agents/<namespace>/billing-agent. support-triage calls it there.
+      # /agents/<namespace>/billing-agent, where <namespace> is the project's
+      # namespace in the data plane. support-triage calls it there.
       a2a:
-        type: A2A
+        protocol: A2A
         port: 8083
+        basePath: /agents/dp-default-support-desk-development-d9be60f2/billing-agent
 
   systemPrompt:
     value: |
@@ -92,10 +99,10 @@ spec:
 
   tools:
     mcp:
-      - project: support-desk
-        component: lago-mcp
-        name: mcp
-        visibility: project
+      - component:                         # the endpoint mcp of the Component lago-mcp
+          project: support-desk
+          name: lago-mcp
+          endpoint: mcp
         # The Agent API wants a binding. The agent does not read this env var:
         # kagent hands it the server itself, from the RemoteMCPServer.
         envBindings:
@@ -130,10 +137,11 @@ spec:
           - apply_coupon
 
   # The billing policy: who may be told what, and the only changes allowed. The
-  # image is the one of /openchoreo/README.md (Step 2). It is pinned by digest
-  # in each release, and kagent copies it to /skills/billing-policy.
+  # image is the one of /openchoreo/README.md (Step 2), pinned by digest, as
+  # kagent refuses a tag. kagent copies it to /skills/billing-policy.
   workspace:
-    skills:
+    volumes:
       - name: billing-policy
-        source:
-          oci: host.k3d.internal:10082/support-desk/skills/billing-policy:v1
+        type: skill
+        parameters:
+          image: host.k3d.internal:10082/support-desk/skills/billing-policy@sha256:BILLING_POLICY_DIGEST

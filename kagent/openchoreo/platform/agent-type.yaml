@@ -5,12 +5,12 @@
 # reach the agent through kagent's gateway. So this type renders kagent objects,
 # and kagent turns them into what Substrate runs:
 #
-#   From the Agent                           kagent object
-#   image, command and plain env vars        Harness (bring your own image)
-#   system prompt, skills, MCP tool lists    Agent
-#   each MCP server under tools.mcp          RemoteMCPServer
-#   the model Resource under models          ModelConfig
-#   each agent under tools.a2a               EgressPolicy
+#   From the Agent                              kagent object
+#   image, command and plain env vars           Harness (bring your own image)
+#   system prompt, skills, MCP tool lists       Agent
+#   each MCP server under tools.mcp             RemoteMCPServer
+#   the model Resource under models.resources   ModelConfig
+#   each agent under tools.a2a                  EgressPolicy
 #
 # What an agent of this type has to be:
 # - An image that speaks kagent's runtime contract (see /kagent/internal/kit),
@@ -19,18 +19,25 @@
 # - Free of stored secrets and files. A sandbox starts from a snapshot of the
 #   process, and Substrate copies env values into it. The model's key stays in
 #   a Secret, and Substrate's egress gateway adds it to each call.
+# - Its skills as workspace volumes of the type skill, each an image pinned by
+#   digest (parameters.image). kagent refuses a tag here too.
+# - Its endpoints on kagent's gateway: port 8083, and the base path
+#   /agents/<namespace>/<agent>, where kagent serves the agent. The namespace is
+#   the project's in the data plane. With it, the address that OpenChoreo
+#   publishes for the agent is the whole one, so a Component or an agent that
+#   depends on it gets an address it can call.
 #
 # What the type adds around the kagent objects:
 # - A NetworkPolicy per MCP server, which admits Substrate's egress gateway. An
 #   agent's calls leave from that gateway, not from the project's own pods, and
 #   OpenChoreo's policy admits only those.
-# - A Service named after the agent, which points to kagent's gateway. kagent
-#   serves the agent's A2A endpoint there, at /agents/<namespace>/<agent>.
-#   OpenChoreo reads an agent's address from a Service, so without it an Agent
-#   that names this one under tools.a2a would never resolve.
+# - A Service named after the agent, which points to kagent's gateway.
+#   OpenChoreo reads an agent's address from a Service, so without it nothing
+#   that depends on the agent would resolve.
 #
-# It needs kagent and Substrate in the data plane, the WorkerPool that the
-# ProjectType agents-kagent renders, and cluster-agent-rbac.yaml.
+# It needs kagent and Substrate in the data plane, a WorkerPool named agents in
+# the project's namespace (the ProjectType agents-kagent renders one), and
+# cluster-agent-rbac.yaml.
 #
 # Not here yet: credentials between agents and tools. An agent calls another
 # agent without a token, which kagent accepts in its `insecure` mode only.
@@ -80,14 +87,18 @@ spec:
   preRenderValidations:
     - rule: ${workload.container.image.matches("^[^\\s@]+@sha256:[a-f0-9]{64}$") && has(workload.container.command)}
       message: "kagent needs an image pinned by digest (repo@sha256:...) and an explicit command."
-    - rule: ${agent.?systemPrompt.orValue("") != ""}
+    - rule: ${agent.systemPrompt != ""}
       message: "Agents of this type need a system prompt: set spec.systemPrompt.value."
     - rule: ${size(agent.models.resources) == 1 && size(agent.models.endpoints) == 0}
       message: "Agents of this type name one model Resource under spec.models.resources. kagent binds one ModelConfig to an agent."
     - rule: ${agent.models.resources.all(r, r.resourceType == "llm-model")}
       message: "The model Resource must be of the ResourceType llm-model."
-    - rule: ${dependencies.resources.all(r, r.role == "model")}
-      message: "Agents of this type can use a model Resource only. Other Resources hand over secrets or files, which a sandbox cannot hold."
+    - rule: ${agent.models.resources.all(r, r.ready)}
+      message: "The model Resource is not ready in this environment yet."
+    # The workload's own dependencies would need their own egress and their own
+    # credentials, which this type does not render.
+    - rule: ${size(dependencies.items) == 0 && size(dependencies.resources) == 0}
+      message: "Agents of this type reach MCP servers through tools.mcp, other agents through tools.a2a and the model through models.resources only. Remove the workload's own dependencies."
     - rule: ${size(configurations.secrets.envs) == 0 && size(configurations.secrets.files) == 0}
       message: "Agents of this type hold no stored secrets. Substrate copies env values into snapshots."
     - rule: ${size(configurations.configs.files) == 0}
@@ -99,36 +110,38 @@ spec:
       message: "Remove the OTEL_ env vars. On kagent they can open egress to the endpoint they name."
     # A RemoteMCPServer and an EgressPolicy need the address. While this rule
     # fails, nothing of the binding is applied.
-    - rule: ${dependencies.items.all(d, has(d.url))}
-      message: "A dependency has no address yet. agent-kagent renders once every tool and agent it names is deployed."
-    - rule: ${dependencies.items.all(d, d.role == "tool" || d.role == "subAgent")}
-      message: "Agents of this type reach MCP servers (tools.mcp) and other agents (tools.a2a) only."
-    - rule: ${dependencies.items.all(d, d.project == metadata.projectName)}
+    - rule: ${agent.tools.mcp.all(d, has(d.url)) && agent.tools.a2a.all(d, has(d.url))}
+      message: "A tool or an agent has no address yet. agent-kagent renders once every MCP server and agent it names is deployed."
+    - rule: ${agent.tools.mcp.all(d, d.project == metadata.projectName) && agent.tools.a2a.all(d, d.project == metadata.projectName)}
       message: "The tools and agents of an agent of this type must be in its own project, where the type can admit Substrate's egress gateway."
-    - rule: ${dependencies.items.all(d, d.onBehalfOf == "self")}
-      message: "This type sends no caller identity yet. Remove onBehalfOf: caller."
-    # Every rule is evaluated, so this one and the one on envBindings below skip a
-    # dependency without an address. The rule above reports it.
-    - rule: ${dependencies.items.all(d, !has(d.url) || d.url.scheme in ["http", "https"])}
+    # Every rule is evaluated, so this one skips an entry without an address.
+    # The rule above reports it.
+    - rule: ${agent.tools.mcp.all(d, !has(d.url) || d.url.scheme in ["http", "https"]) && agent.tools.a2a.all(d, !has(d.url) || d.url.scheme in ["http", "https"])}
       message: "Substrate's egress carries HTTP and HTTPS only."
     # Without a list, kagent shows the model every tool of the server.
-    - rule: ${dependencies.items.all(d, d.role != "tool" || (type(d.tools) == list && size(d.tools) > 0 && size(d.tools) <= 50))}
+    - rule: ${agent.tools.mcp.all(d, size(d.tools) > 0 && size(d.tools) <= 50)}
       message: "List the tools the agent uses of each MCP server (tools.mcp[].tools), at most 50."
-    - rule: ${dependencies.items.all(d, d.role != "subAgent" || !has(d.url) || size(d.envVars) > 0)}
+    # The agent calls another agent at that agent's whole address, which only
+    # envBindings.address carries.
+    - rule: ${agent.tools.a2a.all(d, has(d.envBindings.address))}
       message: "Bind the address of each agent under tools.a2a to an env var (envBindings.address)."
-    # kagent serves the agent's A2A endpoint on its gateway, so that is the port
-    # an agent of this type declares.
+    - rule: ${workspace.volumes.all(v, v.type == "skill" && has(v.parameters.image) && string(v.parameters.image).matches("^[^\\s@]+@sha256:[a-f0-9]{64}$"))}
+      message: "This type mounts skill volumes only, each from an image pinned by digest in parameters.image (repo@sha256:...). kagent refuses a tag."
+    # kagent serves the agent's endpoint on its gateway, so that is the port and
+    # the base path that an agent of this type declares.
     - rule: ${workload.endpoints.all(name, workload.endpoints[name].port == 8083)}
       message: "kagent serves an agent's endpoint on its gateway. Declare it with port 8083."
+    - rule: ${workload.endpoints.all(name, workload.endpoints[name].?basePath.orValue("") == "/agents/" + metadata.namespace + "/" + metadata.agentName)}
+      message: "kagent serves an agent at /agents/<namespace>/<agent> on its gateway, where <namespace> is the project's namespace in the data plane. Set it as the basePath of each endpoint."
 
   resources:
     # The developer's image as a kagent bring-your-own Harness. kagent takes
     # literal env values only, and every entry needs a value.
     #
-    # The env var of an agent under tools.a2a gets that agent's endpoint on
-    # kagent's gateway, <the agent's Service>/agents/<namespace>/<agent>. The
-    # Service is the one this type renders for the other agent (see below), so
-    # both agents have to be on this type.
+    # The env var of an agent under tools.a2a gets that agent's whole address,
+    # <the agent's Service>/agents/<namespace>/<agent>, as OpenChoreo resolves
+    # it. The Service is the one this type renders for the other agent (see
+    # below), so both agents have to be on this type.
     - id: harness
       template:
         apiVersion: api.kagent.dev/v1alpha3
@@ -147,17 +160,13 @@ spec:
             args: |
               ${has(workload.container.args) ? workload.container.args : oc_omit()}
           env: |
-            ${dependencies.envVars.map(e, {"name": e.name, "value":
-                dependencies.items.exists(d, d.role == "subAgent" && d.envVars.exists(x, x.name == e.name))
-                  ? dependencies.items.filter(d, d.role == "subAgent" && d.envVars.exists(x, x.name == e.name))
-                      .map(d, d.url.origin + "/agents/" + metadata.namespace + "/" + d.agent)[0]
-                  : (has(e.value) ? e.value : "")})
+            ${dependencies.envVars.map(e, {"name": e.name, "value": has(e.value) ? e.value : ""})
               + configurations.configs.envs.map(e, {"name": e.name, "value": e.value})
               + [{"name": "AGENT_ID", "value": metadata.agentNamespace + "/" + metadata.projectName + "/"
                   + metadata.agentName + "@" + metadata.environmentName}]}
           substrate:
             workerPoolRef:
-              name: agents                      # rendered in every project namespace by the ProjectType agents-kagent
+              name: agents                      # the project's WorkerPool (see the header)
             snapshotPolicy:
               location: ${environmentConfigs.snapshotLocation}/${metadata.namespace}/
 
@@ -182,7 +191,7 @@ spec:
           harnessRef:
             name: ${metadata.name}
           egressPolicyRefs: |
-            ${dependencies.items.exists(d, d.role == "subAgent") ? [{"name": metadata.name}] : oc_omit()}
+            ${size(agent.tools.a2a) > 0 ? [{"name": metadata.name}] : oc_omit()}
           template:
             inline:
               description: ${metadata.agentName}
@@ -190,15 +199,15 @@ spec:
               modelConfig:
                 name: ${metadata.name}-model
               tools: |
-                ${dependencies.items.filter(d, d.role == "tool").map(d, {"mcp": {
+                ${agent.tools.mcp.map(d, {"mcp": {
                     "server": {"kind": "RemoteMCPServer", "name": oc_generate_name(metadata.name, d.component, d.endpoint)},
                     "tools": d.tools}})}
               # Each skill is an image pinned by digest, which Substrate mounts
               # into the sandbox without opening egress. As for the workload's
               # image, it gets Substrate's name for the cluster's registry.
               skills: |
-                ${skills.items.map(s, {"name": s.name, "source": {"oci":
-                    s.ref.replace(environmentConfigs.registry + "/", environmentConfigs.substrateRegistry + "/")}})}
+                ${workspace.volumes.map(v, {"name": v.name, "source": {"oci":
+                    string(v.parameters.image).replace(environmentConfigs.registry + "/", environmentConfigs.substrateRegistry + "/")}})}
 
     # The model Resource as a kagent ModelConfig. The Resource's outputs say
     # what to call and which Secret holds the key (see llm-model.yaml). kagent
@@ -206,7 +215,7 @@ spec:
     # in its place. Substrate's credential provider needs a grant for the
     # project's namespace to read that Secret (see the README).
     - id: model
-      forEach: ${dependencies.resources.filter(r, r.role == "model")}
+      forEach: ${agent.models.resources}
       var: r
       template:
         apiVersion: api.kagent.dev/v1alpha3
@@ -230,7 +239,7 @@ spec:
     # NetworkPolicy does not admit, so that discovery is off. The agent lists
     # the tools itself, from its sandbox.
     - id: mcp-server
-      forEach: ${dependencies.items.filter(d, d.role == "tool")}
+      forEach: ${agent.tools.mcp}
       var: d
       template:
         apiVersion: api.kagent.dev/v1alpha3
@@ -250,7 +259,7 @@ spec:
     # kagent the network no longer tells projects apart, and Substrate's
     # per-agent egress rules do that instead.
     - id: mcp-ingress
-      forEach: ${dependencies.items.filter(d, d.role == "tool")}
+      forEach: ${agent.tools.mcp}
       var: d
       template:
         apiVersion: networking.k8s.io/v1
@@ -279,7 +288,7 @@ spec:
     # The agents under tools.a2a. kagent 1.0.1 has no agent-to-agent binding, so
     # another agent is an egress destination that the image calls itself.
     - id: egress-policy
-      includeWhen: ${dependencies.items.exists(d, d.role == "subAgent")}
+      includeWhen: ${size(agent.tools.a2a) > 0}
       template:
         apiVersion: api.kagent.dev/v1alpha3
         kind: EgressPolicy
@@ -289,13 +298,14 @@ spec:
           labels: ${metadata.labels}
         spec:
           destinations: |
-            ${dependencies.items.filter(d, d.role == "subAgent").map(d, {"origin": d.url.origin})}
+            ${agent.tools.a2a.map(d, {"origin": d.url.origin})}
 
     # The agent's address for OpenChoreo: a Service named after the agent, which
     # points to kagent's gateway. Its port is the one the workload declares for
     # its endpoint (8083, the gateway's), which is how OpenChoreo matches the
-    # two. It stays here until an agent's tools.a2a can resolve the address that
-    # an Endpoint reports.
+    # two, and OpenChoreo adds the endpoint's base path to the address it
+    # publishes. It stays here until a caller can resolve the address that an
+    # Endpoint reports.
     - id: gateway-alias
       includeWhen: ${size(workload.endpoints) > 0}
       template:
