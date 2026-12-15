@@ -42,7 +42,7 @@ var giteaTools = []string{"list_issues", "issue_read", "issue_write", "search_is
 var allowedWriteMethods = map[string]bool{"add_labels": true, "add_comment": true}
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
+	slog.SetDefault(agentkit.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -53,6 +53,13 @@ func main() {
 }
 
 func run(ctx context.Context) error {
+	// Traces go out only when the environment names an OTLP endpoint.
+	stopTelemetry, err := agentkit.SetupTelemetry(ctx)
+	if err != nil {
+		return err
+	}
+	defer stopTelemetry()
+
 	llm, modelName, err := agentkit.NewModel(ctx, "TRIAGE_MODEL")
 	if err != nil {
 		return err
@@ -74,7 +81,8 @@ func run(ctx context.Context) error {
 
 	// billing-agent runs as its own service. Its agent card says where to
 	// send A2A calls; wrapped as a tool, it answers and triage stays in charge
-	// of the ticket.
+	// of the ticket. The calls carry the trace, so billing-agent's spans join
+	// the triage's trace.
 	billingURL := agentkit.Env("BILLING_AGENT_URL", "http://localhost:8002")
 	billing, err := remoteagent.NewA2A(remoteagent.A2AConfig{
 		Name: "billing_agent",
@@ -83,6 +91,7 @@ func run(ctx context.Context) error {
 			"charges, refunds or credits, coupons. It returns findings, actions taken, what needs a " +
 			"person, and a draft reply to the customer.",
 		AgentCardProvider: agentkit.AgentCardProvider(billingURL, agentkit.Env("A2A_ALLOW_HTTP", "") == "true"),
+		ClientProvider:    remoteagent.NewA2AClientProvider(agentkit.A2AClients()),
 	})
 	if err != nil {
 		return fmt.Errorf("create billing_agent client: %w", err)
@@ -136,29 +145,29 @@ func run(ctx context.Context) error {
 // issue_write methods other than adding labels and comments. A refused call
 // never reaches Gitea; the model gets the error back as the tool result.
 func guardTools(owner, repo string) llmagent.BeforeToolCallback {
-	return func(_ agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
+	return func(ctx agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
 		switch t.Name() {
 		case "list_issues", "issue_read", "issue_write", "label_read":
 		default:
 			return nil, nil
 		}
 		if o, _ := args["owner"].(string); o != "" && !strings.EqualFold(o, owner) {
-			return refuse(t.Name(), "only the "+owner+"/"+repo+" repository is allowed"), nil
+			return refuse(ctx, t.Name(), "only the "+owner+"/"+repo+" repository is allowed"), nil
 		}
 		if r, _ := args["repo"].(string); r != "" && !strings.EqualFold(r, repo) {
-			return refuse(t.Name(), "only the "+owner+"/"+repo+" repository is allowed"), nil
+			return refuse(ctx, t.Name(), "only the "+owner+"/"+repo+" repository is allowed"), nil
 		}
 		if t.Name() == "issue_write" {
 			method, _ := args["method"].(string)
 			if !allowedWriteMethods[method] {
-				return refuse(t.Name(), "method "+method+" is not allowed; use add_labels or add_comment"), nil
+				return refuse(ctx, t.Name(), "method "+method+" is not allowed; use add_labels or add_comment"), nil
 			}
 		}
 		return nil, nil
 	}
 }
 
-func refuse(toolName, reason string) map[string]any {
-	slog.Warn("tool call refused", "tool", toolName, "reason", reason)
+func refuse(ctx context.Context, toolName, reason string) map[string]any {
+	slog.WarnContext(ctx, "tool call refused", "tool", toolName, "reason", reason)
 	return map[string]any{"error": "refused by support-triage policy: " + reason}
 }

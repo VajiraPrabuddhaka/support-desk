@@ -202,7 +202,7 @@ func (s *server) createTicket(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamError(w, err)
 		return
 	}
-	slog.Info("ticket filed", "number", issue.Number, "account", t.AccountID)
+	slog.InfoContext(r.Context(), "ticket filed", "number", issue.Number, "account", t.AccountID)
 	sum, _ := s.summarize(issue)
 	writeJSON(w, http.StatusCreated, sum)
 }

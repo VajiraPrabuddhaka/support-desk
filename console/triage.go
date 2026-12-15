@@ -17,13 +17,24 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"support-desk/internal/agentkit"
 )
+
+var tracer = otel.Tracer("support-desk/console")
 
 // triager runs triage jobs. A job sends one message to support-triage over A2A
 // and records each step of its work as it streams back, so the page can show
 // the steps while they happen. Jobs live in memory; the page polls them.
 type triager struct {
 	baseURL string
+	// cards and clients send the trace of a triage to support-triage.
+	cards   *agentcard.Resolver
+	clients *a2aclient.Factory
 
 	mu       sync.Mutex
 	jobs     map[string]*job
@@ -33,6 +44,8 @@ type triager struct {
 func newTriager(baseURL string) *triager {
 	return &triager{
 		baseURL:  strings.TrimRight(baseURL, "/"),
+		cards:    agentkit.CardResolver(),
+		clients:  agentkit.A2AClients(),
 		jobs:     map[string]*job{},
 		byTicket: map[int]*job{},
 	}
@@ -127,23 +140,29 @@ func (t *triager) forgetOldJobs() {
 func (t *triager) run(j *job) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	slog.Info("triage started", "ticket", j.Ticket, "job", j.ID)
+	// Each triage is a trace of its own, with this span at its root. The calls
+	// to support-triage carry it, so the spans of both agents join the trace.
+	ctx, span := tracer.Start(ctx, "triage", trace.WithAttributes(
+		attribute.Int("support_desk.ticket", j.Ticket),
+		attribute.String("support_desk.job", j.ID)))
+	defer span.End()
+	slog.InfoContext(ctx, "triage started", "ticket", j.Ticket, "job", j.ID)
 
 	// The agent's address can carry a path, as on kagent's gateway
 	// (/agents/<namespace>/support-triage), and the resolver takes an address
 	// with a path for the card's own URL. So name the card's path.
-	card, err := agentcard.DefaultResolver.Resolve(ctx, t.baseURL, agentcard.WithPath(a2asrv.WellKnownAgentCardPath))
+	card, err := t.cards.Resolve(ctx, t.baseURL, agentcard.WithPath(a2asrv.WellKnownAgentCardPath))
 	if err != nil {
-		j.fail("support-triage is not reachable: " + err.Error())
+		j.fail(ctx, "support-triage is not reachable: "+err.Error())
 		return
 	}
 	if err := pinToBase(card, t.baseURL); err != nil {
-		j.fail(err.Error())
+		j.fail(ctx, err.Error())
 		return
 	}
-	client, err := a2aclient.NewFromCard(ctx, card)
+	client, err := t.clients.CreateFromCard(ctx, card)
 	if err != nil {
-		j.fail("cannot talk to support-triage: " + err.Error())
+		j.fail(ctx, "cannot talk to support-triage: "+err.Error())
 		return
 	}
 	defer func() { _ = client.Destroy() }()
@@ -151,7 +170,7 @@ func (t *triager) run(j *job) {
 	req := &a2a.SendMessageRequest{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(j.Message))}
 	for event, err := range client.SendStreamingMessage(ctx, req) {
 		if err != nil {
-			j.fail(friendlyError(err.Error()))
+			j.fail(ctx, friendlyError(err.Error()))
 			return
 		}
 		switch e := event.(type) {
@@ -163,18 +182,18 @@ func (t *triager) run(j *job) {
 			j.addParts(e.Parts)
 		case *a2a.TaskStatusUpdateEvent:
 			if e.Status.State == a2a.TaskStateFailed {
-				j.fail(friendlyError(textOf(e.Status.Message)))
+				j.fail(ctx, friendlyError(textOf(e.Status.Message)))
 				return
 			}
 		case *a2a.Task:
 			if e.Status.State == a2a.TaskStateFailed {
-				j.fail(friendlyError(textOf(e.Status.Message)))
+				j.fail(ctx, friendlyError(textOf(e.Status.Message)))
 				return
 			}
 		}
 	}
 	j.finish()
-	slog.Info("triage finished", "ticket", j.Ticket, "job", j.ID, "state", j.snapshot().State)
+	slog.InfoContext(ctx, "triage finished", "ticket", j.Ticket, "job", j.ID, "state", j.snapshot().State)
 }
 
 // pinToBase points the card's endpoints at the host the console was given. The
@@ -297,7 +316,8 @@ func (j *job) addStep(s *step) {
 	j.Steps = append(j.Steps, s)
 }
 
-func (j *job) fail(msg string) {
+// fail ends the job with msg, and marks the span of the triage in ctx as failed.
+func (j *job) fail(ctx context.Context, msg string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := time.Now()
@@ -307,7 +327,8 @@ func (j *job) fail(msg string) {
 			s.State = "failed"
 		}
 	}
-	slog.Warn("triage failed", "ticket", j.Ticket, "job", j.ID, "error", msg)
+	trace.SpanFromContext(ctx).SetStatus(codes.Error, msg)
+	slog.WarnContext(ctx, "triage failed", "ticket", j.Ticket, "job", j.ID, "error", msg)
 }
 
 func (j *job) finish() {

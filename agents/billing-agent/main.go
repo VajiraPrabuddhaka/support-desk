@@ -48,7 +48,7 @@ var lagoTools = []string{
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
+	slog.SetDefault(agentkit.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -59,6 +59,13 @@ func main() {
 }
 
 func run(ctx context.Context) error {
+	// Traces go out only when the environment names an OTLP endpoint.
+	stopTelemetry, err := agentkit.SetupTelemetry(ctx)
+	if err != nil {
+		return err
+	}
+	defer stopTelemetry()
+
 	llm, modelName, err := agentkit.NewModel(ctx, "BILLING_MODEL")
 	if err != nil {
 		return err

@@ -11,6 +11,7 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/server/adka2a/v2"
@@ -82,7 +83,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           mux,
+		Handler:           traceA2ACalls(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -98,4 +99,14 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		return err
 	}
 	return nil
+}
+
+// traceA2ACalls gives each A2A call a span, which continues the caller's trace
+// when the call carries a traceparent header. Health checks and agent card
+// fetches get none, as a probe or a status check would start a trace of its
+// own.
+func traceA2ACalls(mux http.Handler) http.Handler {
+	return otelhttp.NewHandler(mux, "a2a", otelhttp.WithFilter(func(r *http.Request) bool {
+		return r.URL.Path == InvokePath
+	}))
 }

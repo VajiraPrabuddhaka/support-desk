@@ -27,7 +27,7 @@ import (
 var webFiles embed.FS
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
+	slog.SetDefault(agentkit.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -38,6 +38,14 @@ func main() {
 }
 
 func run(ctx context.Context) error {
+	// Traces go out only when the environment names an OTLP endpoint. Each
+	// triage is a trace, which the agents' spans join.
+	stopTelemetry, err := agentkit.SetupTelemetry(ctx)
+	if err != nil {
+		return err
+	}
+	defer stopTelemetry()
+
 	repo := agentkit.Env("SUPPORT_REPO", "geogrid/support")
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" {

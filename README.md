@@ -303,10 +303,12 @@ All settings come from `.env`. The agents read the following variables:
 | `GITEA_MCP_URL` | triage | `http://localhost:8091/mcp` | Gitea MCP server |
 | `BILLING_AGENT_URL` | triage | `http://localhost:8002` | Where to find billing-agent's agent card |
 | `LAGO_MCP_URL` | billing | `http://localhost:8092/mcp` | Lago MCP server |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | both | (none) | Where to send traces, over OTLP/HTTP (e.g., `http://localhost:4318/v1/traces`). Without it or `OTEL_EXPORTER_OTLP_ENDPOINT`, the agents send no traces, as in compose. Prefer this one, as ADK sends metrics and logs to the general endpoint as well. |
+| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | both | (none) | `SPAN_ONLY` records prompts, replies and tool arguments on the spans. Without it, the spans carry none. |
 
 The agents need no Gitea or Lago credentials. gitea-mcp reads the triage bot's token from the file in `GITEA_ACCESS_TOKEN_FILE`, and lago-mcp reads `LAGO_API_KEY`.
 
-The console reads the following variables. Compose sets all of them, and `CONSOLE_PORT` in `.env` picks the host port (3030 by default).
+The console reads the following variables. Compose sets all of them except the traces endpoint, and `CONSOLE_PORT` in `.env` picks the host port (3030 by default).
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -319,6 +321,9 @@ The console reads the following variables. Compose sets all of them, and `CONSOL
 | `LAGO_API_URL` | `http://localhost:3000/api/v1` | Lago's REST API |
 | `LAGO_API_KEY` | (none) | Lago API key. Without it, the account panel stays empty. |
 | `LAGO_PUBLIC_URL` | (none) | The Lago UI, as your browser reaches it, for the "Open in Lago" links |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | (none) | Where to send traces, as for the agents. Each triage is one trace, which the spans of both agents join. |
+
+The agents and the console also read the other standard `OTEL_*` variables, such as `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`. They log JSON lines, and a line logged in a span carries its `trace_id` and `span_id`.
 
 ---
 
@@ -351,7 +356,7 @@ support-triage accepts plain http to billing-agent only when `A2A_ALLOW_HTTP=tru
 │   └── billing-agent/      main.go, prompt.md, skills/billing-policy, Dockerfile, workload.yaml
 ├── console/                the support desk console: a Go server, its web page, Dockerfile, workload.yaml
 ├── internal/
-│   ├── agentkit/           shared code: model, instructions, MCP, A2A server, tool logging
+│   ├── agentkit/           shared code: model, instructions, MCP, A2A server and client, tool logging, traces
 │   └── tickets/            the ticket format that the seed and the console share
 ├── tools/
 │   ├── seed/               creates the scenarios in Gitea and Lago

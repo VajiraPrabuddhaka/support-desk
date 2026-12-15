@@ -1,6 +1,7 @@
 // Package agentkit holds what both agents share: settings from the
-// environment, the OpenRouter model, MCP connections, tool-call logging and
-// the A2A server.
+// environment, the OpenRouter model, MCP connections, tool-call logging, the
+// A2A server and client, traces and JSON logs. The console uses the last three
+// as well.
 package agentkit
 
 import (
