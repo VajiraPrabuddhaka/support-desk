@@ -80,6 +80,7 @@ The AgentType also renders the rest of what an agent needs:
 - **Tool addresses** - The addresses of `gitea-mcp`, `lago-mcp` and `billing-agent`, in the env vars that each tool's `envBindings` names (`GITEA_MCP_URL`, `LAGO_MCP_URL`, `BILLING_AGENT_URL`).
 - **A2A** - `LISTEN_ADDR` and `PUBLIC_URL` for the endpoint named `a2a`, which each agent declares with the protocol `A2A` in its `workload.yaml`. `PUBLIC_URL` is the agent's in-cluster URL, so the agent card points to the same origin that callers resolve.
 - **Env, files and secrets** - The workload's own env vars and files, with secrets from OpenBao through SecretReferences.
+- **Traces** - When the environment has an observability plane, the `OTEL_*` env vars that send the agent's spans to its collector. See [How the Agents Send Traces](#how-the-agents-send-traces).
 
 **How credentials flow:**
 
@@ -98,6 +99,29 @@ Each agent declares its A2A endpoint in `workload.yaml`, with the name `a2a` and
 - **`a2a-http`** - Routes to the Service that `support-desk-agent` renders for the agent. It accepts A2A endpoints only, and serves `project` and `external` visibility. A2A runs over HTTP here, so an agent that serves A2A over gRPC would need a type of its own.
 
 The Endpoints ask for `project` visibility only, as both callers are in the project. Each one reports the agent's in-cluster URL on its EndpointReleaseBinding (`status.urls.project`), but the callers do not read it yet. support-triage gets billing-agent's address from `tools.a2a`, which resolves it from the agent's Service, and the console sets support-triage's address by hand. That is also why the Service stays in the AgentType for now. See [Known Limits](#known-limits).
+
+### How the Agents Send Traces
+
+When the data plane of the environment has an observability plane, `support-desk-agent` sets the `OTEL_*` env vars that send the agent's spans to the plane's OpenTelemetry Collector, over OTLP/HTTP. The agents set up tracing only when these are set, so they send no traces in Docker Compose. The env vars do not name the agent, as the collector reads that from the pod's labels.
+
+The type's environment config `telemetry` has the following settings, which an agent's binding can change under `agentTypeEnvironmentConfigs`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `telemetry.enabled` | `true` | Sends the agent's traces to the observability plane of the environment |
+| `telemetry.captureContent` | `false` | Records prompts, replies and tool arguments on the spans |
+| `telemetry.otlpEndpoint` | `http://opentelemetry-collector.openchoreo-observability-plane.svc.cluster.local:4318` | The OTLP over HTTP endpoint of the collector |
+
+Content capture is off by default, as everyone who can view the traces of the project can read what the spans record. To turn it on for support-triage in `development`, add the following to its binding in `agents/support-triage.yaml`:
+
+```yaml
+spec:
+  agentTypeEnvironmentConfigs:
+    telemetry:
+      captureContent: true
+```
+
+Each A2A and MCP call carries its trace in a `traceparent` header, so one triage from the console is one trace: the console's triage, support-triage with its model calls and Gitea tools, and billing-agent with its model calls and Lago tools. The console's type (`web-application`) has no telemetry setting, so the console's binding in `app/desk-console.yaml` sets the same env vars by hand. The agents and the console log JSON lines, and a line logged in a span carries its `trace_id` and `span_id`.
 
 ---
 
@@ -135,7 +159,7 @@ The Agent takes its workload from that Workload. Each new image cuts a new relea
 - **Model** - The model is a choice of the environment, not of the build. It is the `openrouter` Resource (`app/openrouter.yaml`), whose binding in `development` sets the model, so changing the model needs no new build. The agents' `workload.yaml` still sets `OPENROUTER_API_KEY` and `MAX_OUTPUT_TOKENS`. The Resource's values win, as the type renders them as env vars, which take precedence over the workload's `envFrom`.
 - **Credentials** - The descriptors reference secrets by name (`secretKeyRef`), as the values stay in OpenBao.
 
-The console is built the same way, as a Component. `desk-console` names `dockerfile-builder` in its `spec.workflow`, its build runs `console/Dockerfile`, and the build writes the Workload `desk-console-workload` from `console/workload.yaml`. Its release binding adds the public links to Gitea and Lago with `workloadOverrides`, as these depend on the environment.
+The console is built the same way, as a Component. `desk-console` names `dockerfile-builder` in its `spec.workflow`, its build runs `console/Dockerfile`, and the build writes the Workload `desk-console-workload` from `console/workload.yaml`. Its release binding adds the public links to Gitea and Lago, and the env vars that send its traces, with `workloadOverrides`, as these depend on the environment.
 
 ---
 
@@ -435,6 +459,7 @@ Each agent's `Dockerfile` and `workload.yaml` are next to its code in `agents/<n
 - **External A2A** - `a2a-http` can expose an agent on the external gateway (`external` visibility), but an A2A client that follows the agent card cannot call the agent through it yet. The card carries the agent's in-cluster `PUBLIC_URL`, so the client is sent to an address it cannot reach. `ask` and the console are not affected, as they point the card at the URL they were given. The Endpoints ask for `project` visibility only.
 - **Agent credentials** - The agents carry none for now. gitea-mcp and lago-mcp act with their own credentials for any caller in the project, and lago-mcp offers every Lago tool, as the tool allowlist lives in billing-agent.
 - **Console to agent** - A Component cannot declare a dependency on an Agent yet, so the console's Workload sets support-triage's address by hand.
+- **Console traces** - The console's type has no telemetry setting, so its binding names the collector of a single-cluster install by hand, and sets it whether or not the environment has an observability plane. Remove the `OTEL_*` entries from `app/desk-console.yaml` on a cluster without one, as the console would otherwise fail to send its spans after each triage.
 - **Console sign-in** - The console has no sign-in. Anyone who can open its URL can file and triage tickets, which is fine for a local cluster only.
 - **Billing limits** - They live in the billing policy skill. Lago does not enforce them.
 - **OpenRouter free models** - A free model allows 50 requests a day on an account without credits, and triaging one billing ticket takes about 15 across both agents. After the limit, calls fail with `429 Too Many Requests` until the next day (UTC). Credits raise the limit, or let you use a paid model.

@@ -29,6 +29,21 @@ spec:
           value: http://http-gitea-development-default-e9dbaee7.openchoreoapis.localhost:19080
         - key: LAGO_PUBLIC_URL
           value: http://http-lago-ui-development-default-01c488b9.openchoreoapis.localhost:19080
+        # Send the console's traces to the collector of the observability plane,
+        # so that a triage from the console is one trace with the agents' spans.
+        # The agents' types set these from the environment config telemetry, when
+        # the environment has an observability plane. The console's type
+        # (web-application) has no such setting, so they are set here, for the
+        # collector of a single-cluster install. Without an observability plane,
+        # remove them: the console then sends no traces.
+        - key: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+          value: http://opentelemetry-collector.openchoreo-observability-plane.svc.cluster.local:4318/v1/traces
+        - key: OTEL_EXPORTER_OTLP_TRACES_PROTOCOL
+          value: http/protobuf
+        - key: OTEL_SERVICE_NAME
+          value: desk-console
+        - key: OTEL_RESOURCE_ATTRIBUTES
+          value: deployment.environment.name=development
 ---
 apiVersion: openchoreo.dev/v1alpha1
 kind: Component
