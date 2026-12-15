@@ -67,7 +67,7 @@ The pods carry the labels that OpenChoreo gives an agent's pods, so the agent's 
 
 - **A new image, a new prompt or a new skill** - The Agent cuts a release, the template changes, and the pool replaces the sandboxes.
 - **A new model** - The model is an output of the `openrouter` Resource, which reaches the pod as an env var in its spec. So a new model changes the templates of both agents, and the pool replaces their sandboxes.
-- **A setting of the environment** - `workspaceSize`, `resources` and `runtimeClassName` change the template as well. An env var that the binding overrides is different, as it reaches the pod through a ConfigMap whose name stays the same. A pool replaces a sandbox only when the template changes, so the type puts a hash of the prompt and of the workload's plain env vars and files into the pod, as `AGENT_CONFIG_HASH`. OpenChoreo does the same for a Deployment with an annotation.
+- **A setting of the environment** - `workspaceSize`, `resources`, `runtimeClassName` and `telemetry` change the template as well. An env var that the binding overrides is different, as it reaches the pod through a ConfigMap whose name stays the same. A pool replaces a sandbox only when the template changes, so the type puts a hash of the prompt and of the workload's plain env vars and files into the pod, as `AGENT_CONFIG_HASH`. OpenChoreo does the same for a Deployment with an annotation.
 - **`replicas`** - The pool adds or deletes sandboxes. The others keep running.
 
 **What happens to a sandbox that fails:**
@@ -308,6 +308,11 @@ The pool deletes support-triage's sandbox and creates a new one within a few sec
 | `runtimeClassName` | none | The RuntimeClass of the sandboxes (e.g., `gvisor` or `kata-qemu`) |
 | `resources` | 100m and 128Mi requested, 1 CPU and 512Mi at most | The CPU and memory of the agent's container |
 | `imagePullPolicy` | `IfNotPresent` | When the node pulls the agent's image |
+| `telemetry.enabled` | `true` | Sends the agent's traces to the observability plane of the environment, when it has one |
+| `telemetry.captureContent` | `false` | Records prompts, replies and tool arguments on the spans. It is off by default, as everyone who can view the traces of the project can read them |
+| `telemetry.otlpEndpoint` | The collector of the observability plane, on port 4318 | The OTLP over HTTP endpoint of the collector |
+
+The `telemetry` settings are the ones of `support-desk-agent`. See [How the Agents Send Traces](../openchoreo/README.md#how-the-agents-send-traces) in the main guide.
 
 To isolate the sandboxes from the node, install a sandbox runtime with its RuntimeClass on the cluster (e.g., gVisor), and name the class in `runtimeClassName`. The pool then replaces the sandboxes with ones on that runtime.
 
